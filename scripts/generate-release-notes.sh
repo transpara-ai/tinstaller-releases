@@ -21,6 +21,10 @@ readonly OUTPUT_FILE="${OUTPUT_FILE:-PLATFORM_RELEASE_NOTES.md}"
 
 # COMPONENTS yaml_path field that identifies the installer's own entry.
 readonly TINSTALLER_KEY="tinstaller.version"
+# Customer-facing label for the installer in the public notes. Only the label
+# changes: the github_repo field stays "tinstaller" so links keep working, and
+# components.yaml keeps display_name "tinstaller" (cmd/versions uses it as a key).
+readonly INSTALLER_DISPLAY_NAME="Transpara Installer"
 
 # Component registry — loaded from components.yaml (single source of truth).
 # Format after loading: yaml_path.version|display_name|github_repo|type|tag_prefix
@@ -97,22 +101,26 @@ load_components_fallback() {
 }
 
 # Ensures the installer's own component is present and leads COMPONENTS, so the
-# tinstaller section heads every generated view regardless of whether (or where)
+# installer section heads every generated view regardless of whether (or where)
 # the components.yaml asset lists it. Older assets omit the self-entry, so it is
-# synthesized when missing. An unchanged version is still skipped by
-# version_changed, like any other component.
-# Globals: COMPONENTS (augmented/reordered in place), TINSTALLER_KEY
+# synthesized when missing. Its label is rewritten to INSTALLER_DISPLAY_NAME so
+# every list (summary table, section heading, Version Status) shows the
+# customer-facing name. An unchanged version is still skipped by version_changed,
+# like any other component.
+# Globals: COMPONENTS (augmented/reordered in place), TINSTALLER_KEY,
+#          INSTALLER_DISPLAY_NAME
 ensure_tinstaller_first() {
-  local front=() rest=() entry
+  local front=() rest=() entry key _name tail
   for entry in "${COMPONENTS[@]}"; do
     if [[ "${entry%%|*}" == "${TINSTALLER_KEY}" ]]; then
-      front+=("${entry}")
+      IFS='|' read -r key _name tail <<< "${entry}"
+      front+=("${key}|${INSTALLER_DISPLAY_NAME}|${tail}")
     else
       rest+=("${entry}")
     fi
   done
   if (( ${#front[@]} == 0 )); then
-    front=("${TINSTALLER_KEY}|tinstaller|tinstaller|transpara|")
+    front=("${TINSTALLER_KEY}|${INSTALLER_DISPLAY_NAME}|tinstaller|transpara|")
   fi
   COMPONENTS=("${front[@]}" "${rest[@]}")
 }
@@ -279,13 +287,15 @@ collect_changed_transpara() {
     fi
 
     # Multi-image repos (e.g. tcalc) share one repo; show the repo name once.
+    # The installer keeps its customer-facing label even though the
+    # tinstaller-migrations image shares its repo.
     display="${name}"
     count=0
     for check in "${COMPONENTS[@]}"; do
       IFS='|' read -r _ _ check_repo _ _ <<< "${check}"
       [[ "${check_repo}" == "${repo}" ]] && count=$((count + 1))
     done
-    (( count > 1 )) && display="${repo}"
+    (( count > 1 )) && [[ "${yaml_path}" != "${TINSTALLER_KEY}" ]] && display="${repo}"
 
     [[ "${repo}" != "—" ]] && seen[${repo}]=1
     echo "${display}|${prev_ver}|${curr_ver}|${repo}|${tag_prefix}"
