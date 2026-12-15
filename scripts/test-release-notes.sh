@@ -39,13 +39,23 @@ echo "── Regression assertions ───────────────
 
 fail() { echo "ASSERTION FAILED: $*" >&2; exit 1; }
 
-# Exactly one tinstaller component section (the header carries the version transition).
-count="$(grep -c '^### tinstaller:' "$OUTPUT_FILE" || true)"
-[[ "$count" == "1" ]] || fail "expected exactly 1 '### tinstaller:' section, found ${count}"
+# Exactly one installer component section (the header carries the version transition).
+count="$(grep -c '^### Transpara Installer:' "$OUTPUT_FILE" || true)"
+[[ "$count" == "1" ]] || fail "expected exactly 1 '### Transpara Installer:' section, found ${count}"
 
-# The first component section (its header carries a version transition) must be tinstaller.
+# The first component section (its header carries a version transition) must be the installer.
 first="$(grep -m1 '^### .*: `' "$OUTPUT_FILE" || true)"
-[[ "$first" == "### tinstaller:"* ]] || fail "first component section is '${first}', want '### tinstaller: ...'"
+[[ "$first" == "### Transpara Installer:"* ]] || fail "first component section is '${first}', want '### Transpara Installer: ...'"
+
+# Customers don't know the repo name: no heading or table row may label it "tinstaller".
+! grep -qE '^### tinstaller:|^\| tinstaller \|' "$OUTPUT_FILE" \
+  || fail "internal name 'tinstaller' still used as a component label"
+
+# Only the label changed: links into the installer repo must still point at tinstaller.
+if grep -q '^### Transpara Installer:' "$OUTPUT_FILE"; then
+  grep -qE 'github\.com/[^/]+/tinstaller/' "$OUTPUT_FILE" \
+    || fail "no link to the tinstaller repo left in the installer section"
+fi
 
 # No legacy capital-I duplicate anywhere.
 ! grep -q 'tInstaller' "$OUTPUT_FILE" || fail "legacy 'tInstaller' string still present"
