@@ -12,6 +12,15 @@ sleep() {
   if [[ "$scenario" != delayed ]]; then SECONDS=$((SECONDS + 1200)); fi
 }
 
+# A kubectl stub runs in a subshell. Advance the caller's clock when it reads
+# the returned status to simulate a successful request crossing the deadline.
+read() {
+  # Forward the helper's own read options, including -r.
+  # shellcheck disable=SC2162
+  builtin read "$@" || return
+  if [[ "$scenario" == late ]]; then SECONDS=$((SECONDS + 1200)); fi
+}
+
 kubectl() {
   local success='{"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}'
   case " $* " in
@@ -71,7 +80,7 @@ check() {
   jq -e '.kind == "Job"' "$tmp/job" >/dev/null || fail 'invalid Job'
   grep -qx logs "$tmp/calls" || fail 'no log attempt'
   if [[ "$patch" == yes ]]; then
-    [[ $(wc -l < "$tmp/patch") == 1 ]] || fail 'expected one marker update'
+    [[ $(wc -l < "$tmp/patch") -eq 1 ]] || fail 'expected one marker update'
     grep -Fq '"MIGRATIONS_APPLIED_THROUGH":"0.274.0"' "$tmp/patch" || fail 'wrong marker'
   else
     [[ ! -s "$tmp/patch" ]] || fail 'unexpected marker update'
@@ -79,7 +88,7 @@ check() {
   case "$scenario" in
     failed|condition|counter|conflict|failure-target) grep -q 'ERROR: job/.* failed' "$tmp/output" || fail 'missing failure diagnostic' ;;
     incomplete) grep -q 'unconfirmed' "$tmp/output" || fail 'missing unconfirmed diagnostic' ;;
-    pending|unconfirmed) grep -q 'timed out' "$tmp/output" || fail 'missing timeout diagnostic' ;;
+    pending|unconfirmed|late) grep -q 'timed out' "$tmp/output" || fail 'missing timeout diagnostic' ;;
     unreadable|empty|invalid|multiple) grep -q 'status unavailable' "$tmp/output" || fail 'missing read diagnostic' ;;
     delayed) grep -qx poll "$tmp/calls" || fail 'did not wait' ;;
     patch-error) grep -q 'marker update failed' "$tmp/output" || fail 'missing marker diagnostic' ;;
@@ -93,7 +102,7 @@ for script in migration.sh fix-skipped-migrations.sh; do
   check delayed full 0 yes
   check no-logs full 0 yes
   check patch-error full 17 yes
-  for outcome in failed condition counter failure-target conflict incomplete pending unconfirmed unreadable empty invalid multiple; do
+  for outcome in failed condition counter failure-target conflict incomplete pending unconfirmed late unreadable empty invalid multiple; do
     check "$outcome" full 1 no
   done
   check complete dry 0 no --dry-run
