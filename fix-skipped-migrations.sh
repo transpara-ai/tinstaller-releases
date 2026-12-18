@@ -56,13 +56,47 @@ kubectl -n $NS get deploy tsystem-api -o json | jq --arg job "$JOB" --arg mig "$
       volumeMounts: (($c.volumeMounts // []) + [{name: "migrations", mountPath: "/shared/migrations"}])}]
   }}}}' | kubectl apply -f -
 
-kubectl -n $NS wait --for=condition=complete --timeout=20m job/$JOB &
-W1=$!
-kubectl -n $NS wait --for=condition=failed --timeout=20m job/$JOB && kill $W1 2>/dev/null || true
-wait $W1 2>/dev/null || true
-kubectl -n $NS logs job/$JOB -c migrate --tail=-1
-kubectl -n $NS get job $JOB -o jsonpath='{"\nJob result: succeeded="}{.status.succeeded}{" failed="}{.status.failed}{"\n"}'
-if [ $DRY = 0 ] && [ "$(kubectl -n $NS get job $JOB -o jsonpath='{.status.succeeded}')" = 1 ]; then
-  kubectl -n $NS patch cm tinstaller-state --type merge -p "{\"data\":{\"MIGRATIONS_APPLIED_THROUGH\":\"$TO\"}}"
+echo "waiting for job/$JOB ..."
+# The two helpers run standalone. Check the same Job snapshot for failure and
+# completion, including in modes that never update the migration marker.
+deadline=$((SECONDS + 1200))
+result="timed out"
+summary=""
+while (( SECONDS < deadline )); do
+  if ! status=$(kubectl -n "$NS" get job "$JOB" -o json --request-timeout=15s |
+    jq -ser '
+      if length != 1 then error("expected one Job") else .[0].status end |
+      def positive(name): any(.conditions[]?; .type == name and .status == "True");
+      (if (.failed // 0) != 0 or positive("Failed") or positive("FailureTarget") then "failed"
+       elif positive("Complete") and .succeeded == 1 then "complete"
+       elif positive("Complete") then "unconfirmed"
+       else "pending" end) as $state |
+      [$state, (.succeeded // 0), (.failed // 0)] | @tsv'); then
+    result="status unavailable"
+    break
+  fi
+  read -r state succeeded failed <<< "$status"
+  summary="Job result: succeeded=$succeeded failed=$failed"
+  if (( SECONDS >= deadline )); then break; fi
+  if [[ "$state" != pending ]]; then
+    result=$state
+    break
+  fi
+  sleep 5
+done
+
+kubectl -n "$NS" logs "job/$JOB" -c migrate --tail=-1 --request-timeout=30s ||
+  echo "WARN: could not read logs for job/$JOB" >&2
+if [[ -n "$summary" ]]; then echo "$summary"; fi
+if [[ "$result" != complete ]]; then
+  echo "ERROR: job/$JOB $result. Inspect the Job before retrying." >&2
+  exit 1
+fi
+if [[ "$DRY" == 0 ]]; then
+  kubectl -n "$NS" patch cm tinstaller-state --type merge -p "{\"data\":{\"MIGRATIONS_APPLIED_THROUGH\":\"$TO\"}}" || {
+    rc=$?
+    echo "ERROR: job/$JOB completed but the migration marker update failed." >&2
+    exit "$rc"
+  }
   echo "tinstaller-state MIGRATIONS_APPLIED_THROUGH=$TO"
 fi
